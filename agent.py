@@ -9,17 +9,23 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import requests
 
-# ================= 1. الإعدادات الآمنة (تُسحب تلقائياً من GitHub Secrets) =================
+# ================= 1. الإعدادات الآمنة (من GitHub Secrets) =================
 TWELVE_API_KEY = os.environ["TWELVE_DATA_API_KEY"].strip()
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"].strip()
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"].strip()
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"].strip()
 GITHUB_EVENT = os.environ.get("GITHUB_EVENT_NAME", "")
 
+# روابط مبنية برمجياً لمنع تحولها لصيغة Markdown أثناء النسخ واللصق
+NEWS_URL = "https://" + "nfs.faireconomy.media/ff_calendar_thisweek.json"
+TELEGRAM_BASE = "https://" + "api.telegram.org"
+GEMINI_BASE = "https://" + "generativelanguage.googleapis.com/v1beta/models"
+TWELVE_URL = "https://" + "api.twelvedata.com/time_series"
+
 GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash"]
 ACTIVE_MODEL = None
 
-RISK_USD = 100.0           # قيمة المخاطرة الافتراضية لحساب اللوت (يمكنك تعديلها)
+RISK_USD = 100.0           # قيمة المخاطرة الافتراضية لحساب اللوت
 MIN_AI_SCORE = 78          # أقل تقييم مقبول من الذكاء الاصطناعي لإرسال الصفقة (من 100)
 BLOCK_NY_LUNCH = True      # منع إشارات جديدة وقت غداء نيويورك (12:00 - 1:00 PM NY)
 BLOCK_RED_NEWS = True      # حظر الدخول قبل وبعد الخبر الأحمر بـ 15 دقيقة
@@ -124,7 +130,6 @@ def get_ny_session_info():
 
 
 def fetch_usd_news_today() -> dict:
-    """جلب أخبار الدولار الحمراء والبرتقالية لليوم من تقويم ForexFactory العام مجاناً."""
     ny_now = get_ny_now()
     today_str = ny_now.strftime("%Y-%m-%d")
     result = {
@@ -134,11 +139,7 @@ def fetch_usd_news_today() -> dict:
         "events_today": [],
     }
     try:
-        r = requests.get(
-            "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
-            headers={"User-Agent": "Mozilla/5.0"},
-            timeout=10,
-        )
+        r = requests.get(NEWS_URL, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
         if r.status_code != 200:
             result["status"] = "تعذر سحب تقويم الأخبار مؤقتاً (تحقق من ForexFactory)"
             return result
@@ -195,7 +196,7 @@ def esc(text) -> str:
 
 
 def send_telegram(message: str) -> bool:
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    url = f"{TELEGRAM_BASE}/bot{BOT_TOKEN}/sendMessage"
     payload = {
         "chat_id": CHAT_ID,
         "text": message,
@@ -218,11 +219,7 @@ def send_telegram(message: str) -> bool:
 
 def find_available_model():
     try:
-        r = requests.get(
-            "https://generativelanguage.googleapis.com/v1beta/models",
-            params={"key": GEMINI_API_KEY},
-            timeout=15,
-        )
+        r = requests.get(GEMINI_BASE, params={"key": GEMINI_API_KEY}, timeout=15)
         if r.status_code == 200:
             for m in r.json().get("models", []):
                 name = m.get("name", "").replace("models/", "")
@@ -246,7 +243,7 @@ def call_gemini_json(system_prompt: str, user_prompt: str):
 
     def try_model(model_name: str):
         nonlocal last_err
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+        url = f"{GEMINI_BASE}/{model_name}:generateContent"
         try:
             r = requests.post(url, params={"key": GEMINI_API_KEY}, json=payload, timeout=45)
             if r.status_code != 200:
@@ -280,7 +277,6 @@ def call_gemini_json(system_prompt: str, user_prompt: str):
 
 # ================= 5. سحب بيانات Twelve Data وبناء جميع الفريمات و ADR و SMT =================
 def fetch_m5_candles(symbol: str, outputsize: int = 2000) -> pd.DataFrame:
-    url = "[https://api.twelvedata.com/time_series](https://api.twelvedata.com/time_series)"
     params = {
         "symbol": symbol,
         "interval": "5min",
@@ -288,7 +284,7 @@ def fetch_m5_candles(symbol: str, outputsize: int = 2000) -> pd.DataFrame:
         "apikey": TWELVE_API_KEY,
         "timezone": "UTC",
     }
-    r = requests.get(url, params=params, timeout=30)
+    r = requests.get(TWELVE_URL, params=params, timeout=30)
     r.raise_for_status()
     data = r.json()
     if "values" not in data:
@@ -311,11 +307,9 @@ def resample_tf(df_m5: pd.DataFrame, rule: str) -> pd.DataFrame:
 
 
 def build_daily_and_adr(df_m5: pd.DataFrame) -> dict:
-    """بناء الشموع اليومية (بتوقيت NY) وحساب PDH/PDL ونسبة استهلاك الـ ADR% بدقة."""
     ny_tz = ZoneInfo("America/New_York")
     df_ny = df_m5.tz_convert(ny_tz)
     daily = resample_tf(df_ny, "1D")
-    # استبعاد أيام عطلة نهاية الأسبوع التي تحتوي على عدد قليل جداً من الشموع
     daily = daily[(daily["high"] - daily["low"]) > 0.5]
 
     if len(daily) < 2:
@@ -336,7 +330,6 @@ def build_daily_and_adr(df_m5: pd.DataFrame) -> dict:
     else:
         adr_status = f"{adr_pct}% — استنزاف ADR! ممنوع ملاحقة الاختراقات 🚨"
 
-    # قراءة نوع إغلاق الشمعة اليومية السابقة (C2 vs C1)
     daily_closure = "غير محدد"
     if len(daily) >= 3:
         c1 = daily.iloc[-3]
@@ -369,7 +362,6 @@ def build_daily_and_adr(df_m5: pd.DataFrame) -> dict:
 
 
 def extract_ny_key_levels(df_m15: pd.DataFrame, df_h1: pd.DataFrame) -> dict:
-    """استخراج NY Midnight Open و 8:30 AM Open وشمعة 8:00 AM NY ورينج آسيا ولندن."""
     ny_tz = ZoneInfo("America/New_York")
     m15_ny = df_m15.tz_convert(ny_tz)
     h1_ny = df_h1.tz_convert(ny_tz)
@@ -389,7 +381,6 @@ def extract_ny_key_levels(df_m15: pd.DataFrame, df_h1: pd.DataFrame) -> dict:
                 "eq_50": round((float(row["high"]) + float(row["low"])) / 2, 2),
             }
 
-    # رينج آسيا (20:00-00:00 أو 22:00-02:00 NY) ولندن (02:00-05:00 NY) لآخر 24 ساعة
     last_24h = m15_ny.tail(96)
     asia = last_24h[(last_24h.index.hour >= 20) | (last_24h.index.hour < 2)]
     london = last_24h[(last_24h.index.hour >= 2) & (last_24h.index.hour < 5)]
@@ -450,10 +441,10 @@ def detect_ict_features(df: pd.DataFrame, lookback: int = 25) -> dict:
 
 
 def detect_silver_smt(xau_df: pd.DataFrame, xag_df: pd.DataFrame, window: int = 20) -> str:
+    if xag_df is None or len(xag_df) < window or len(xau_df) < window:
+        return "بيانات الفضة غير متوفرة حالياً"
     g, s = xau_df.tail(window), xag_df.tail(window)
     half = window // 2
-    if len(g) < window or len(s) < window:
-        return "بيانات غير كافية"
 
     g_nh = g.iloc[half:]["high"].max() > g.iloc[:half]["high"].max()
     s_nh = s.iloc[half:]["high"].max() > s.iloc[:half]["high"].max()
@@ -473,7 +464,6 @@ def detect_silver_smt(xau_df: pd.DataFrame, xag_df: pd.DataFrame, window: int = 
 
 
 def calc_xau_lot(entry: float, sl: float, risk_usd: float = RISK_USD) -> str:
-    """حاسبة اللوت الذكية للذهب ($1 حركة = $100 لكل 1.00 لوت) مع التقريب للأسفل دائماً."""
     sl_dist = abs(entry - sl)
     if sl_dist <= 0.1:
         return "0.01"
@@ -524,13 +514,17 @@ def main():
             print("[INFO] Outside Killzones.")
             return
 
-    # 1. سحب البيانات (طلبان فقط في كل دورة: XAU/USD + XAG/USD)
+    # 1. سحب بيانات الذهب والفضة (مع حماية إذا تعثرت الفضة)
     xau_m5 = fetch_m5_candles("XAU/USD", 2000)
-    xag_m5 = fetch_m5_candles("XAG/USD", 300)
+    try:
+        xag_m5 = fetch_m5_candles("XAG/USD", 300)
+        xag_m15 = resample_tf(xag_m5, "15min")
+    except Exception as e:
+        print(f"[WARN] Silver XAG/USD fetch skipped: {e}")
+        xag_m5, xag_m15 = None, None
 
     xau_m15 = resample_tf(xau_m5, "15min")
     xau_h1 = resample_tf(xau_m5, "1h")
-    xag_m15 = resample_tf(xag_m5, "15min")
 
     current_price = round(float(xau_m5.iloc[-1]["close"]), 2)
     daily_adr = build_daily_and_adr(xau_m5)
