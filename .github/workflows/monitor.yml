@@ -1,8 +1,6 @@
 name: Gold 24/7 AI Agent
 
 on:
-  schedule:
-    - cron: '*/5 * * * 1-5'
   workflow_dispatch:
     inputs:
       force_report:
@@ -43,5 +41,5 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          FORCE_REPORT: ${{ github.event_name == 'workflow_dispatch' && (inputs.force_report || 'true') || 'false' }}
+          FORCE_REPORT: ${{ inputs.force_report || 'true' }}
         run: python agent.py
