@@ -42,9 +42,10 @@ ICT_MASTER_2026_PLAYBOOK = """
 
 === البوابة المؤسساتية الإلزامية (Step 0) ===
 1. الأخبار الاقتصادية: CPI/PCE/PPI/NFP/ADP/GDP/PMI/FOMC أقوى من المتوقع = دولار قوي = ضغط بيعي على الذهب؛ أضعف = صعود الذهب (البطالة عكسية). ممنوع الدخول قبل الخبر الأحمر بـ 10-15 دقيقة أو أثناء صدوره.
-2. SMT الفضة (XAGUSD أو SI=F):
-   - Bullish SMT: الذهب يكسر قاعه والفضة تتماسك (قاع أعلى).
-   - Bearish SMT: الذهب يكسر قمته والفضة تفشل في كسر قمتها.
+2. SMT الفضة (تأكيد إضافي اختياري وليس شرطاً مانعاً):
+   - Bullish SMT (تأكيد إضافي للشراء): الذهب يكسر قاعه والفضة تتماسك (قاع أعلى).
+   - Bearish SMT (تأكيد إضافي للبيع): الذهب يكسر قمته والفضة تفشل في كسر قمتها.
+   - قاعدة مهمة: SMT الفضة هو (تأكيد إضافي) يرفع جودة وتقييم الصفقة عند التوافق، لكنه ليس شرطاً إلزامياً ولا يرفض أو يبطل الصفقة إذا لم يكن متوفراً أو لم يظهر.
 3. فلتر ADR%: أقل من 60% توسع ممتاز؛ 60-85% انتقائي؛ فوق 85% استنزاف (ممنوع ملاحقة الاختراقات).
 
 === التدرج (Daily -> 1H -> 15m -> 5m) ===
@@ -520,7 +521,6 @@ def analyze_fixed_time_unit(df_trading: pd.DataFrame, unit_rule: str, unit_label
 
 
 def compute_deterministic_chaos_targets(res: dict, chaos_snapshot: dict) -> dict:
-    """يضمن تطابق نسب الأهداف (50 / 123.6 / 176.4) مع أسعارها الفعلية في نفس اتجاه الصفقة."""
     out = dict(res)
     tf_key = {"H1": "H1_chart__Daily_unit", "M15": "M15_chart__6H_unit", "M5": "M5_chart__3H_unit"}.get(
         str(out.get("timeframe", "")).upper(), "M15_chart__6H_unit"
@@ -533,7 +533,6 @@ def compute_deterministic_chaos_targets(res: dict, chaos_snapshot: dict) -> dict
     sl = float(out.get("sl") or 0.0)
     direction = str(out.get("direction") or "")
 
-    # إذا لم توجد صفقة صالحة، نضبط القيم على 0 لتجنب أرقام متقاربة مضللة
     if not bool(out.get("has_signal")) or str(out.get("decision", "")).upper() != "APPROVE":
         out["entry"] = 0.0
         out["sl"] = 0.0
@@ -577,7 +576,7 @@ def compute_deterministic_chaos_targets(res: dict, chaos_snapshot: dict) -> dict
     return out
 
 
-# ================= 7. حسابات محرك ICT Master AI 2026 (مع SMT مطابَق زمنياً) =================
+# ================= 7. حسابات محرك ICT Master AI 2026 (SMT تأكيد إضافي فقط) =================
 def build_daily_and_adr(df_trading: pd.DataFrame) -> dict:
     daily = resample_tf(df_trading, "1D")
     daily = daily[(daily["high"] - daily["low"]) > 0.5]
@@ -680,11 +679,12 @@ def detect_ict_features(df: pd.DataFrame, lookback: int = 25) -> dict:
 
 
 def detect_silver_smt(xau_df: pd.DataFrame, xag_df: pd.DataFrame | None, window: int = 20, silver_src: str = "", silver_err: str = "") -> str:
+    """SMT الفضة كـ (تأكيد إضافي) — لا يرفض أو يعطل الصفقة عند غيابه."""
     if xag_df is None or xag_df.empty:
-        return f"غير متوفرة ({silver_err})" if silver_err else "بيانات الفضة غير متوفرة حالياً"
+        return f"تأكيد إضافي غير متاح حالياً ({silver_err}) — لا يعيق الصفقة" if silver_err else "تأكيد إضافي غير متاح حالياً — لا يعيق الصفقة"
     common = xau_df.index.intersection(xag_df.index)
     if len(common) < window:
-        return f"تداخل زمني غير كافٍ ({len(common)} شمعة مشتركة) [{silver_src}]"
+        return f"تأكيد إضافي: تداخل زمني محدود ({len(common)} شمعة) [{silver_src}] — لا يعيق الصفقة"
     g = xau_df.loc[common].tail(window)
     s = xag_df.loc[common].tail(window)
     half = window // 2
@@ -694,14 +694,14 @@ def detect_silver_smt(xau_df: pd.DataFrame, xag_df: pd.DataFrame | None, window:
     s_nl = s.iloc[half:]["low"].min() < s.iloc[:half]["low"].min()
     notes = []
     if g_nh and not s_nh:
-        notes.append("Bearish SMT: الذهب كسر قمته والفضة فشلت")
+        notes.append("تأكيد إضافي Bearish SMT: الذهب كسر قمته والفضة فشلت")
     elif not g_nh and s_nh:
-        notes.append("Bearish SMT: الفضة كسرت قمتها والذهب فشل")
+        notes.append("تأكيد إضافي Bearish SMT: الفضة كسرت قمتها والذهب فشل")
     if g_nl and not s_nl:
-        notes.append("Bullish SMT: الذهب كسر قاعه والفضة تماسكت")
+        notes.append("تأكيد إضافي Bullish SMT: الذهب كسر قاعه والفضة تماسكت")
     elif not g_nl and s_nl:
-        notes.append("Bullish SMT: الفضة كسرت قاعها والذهب تماسك")
-    status = " | ".join(notes) if notes else "لا يوجد SMT واضح حالياً"
+        notes.append("تأكيد إضافي Bullish SMT: الفضة كسرت قاعها والذهب تماسك")
+    status = " | ".join(notes) if notes else "لا يوجد SMT إضافي الآن (لا يعيق الصفقة)"
     return f"{status} [{silver_src}]"
 
 
@@ -776,6 +776,7 @@ ICT_JSON_INSTRUCTIONS = (
     "\n\nافحص البيانات الرقمية الحية المرفقة لـ XAUUSD وفق منظومة ICT Master AI 2026 حصراً.\n"
     "- لا تخترع أي فرصة ولا تفترض أرقاماً غير موجودة بالبيانات.\n"
     "- اجعل has_signal=true و decision=APPROVE فقط إذا اكتملت شروط الدخول الآن قرب السعر الحالي وبنسبة عائد لا تقل عن 1:2.\n"
+    "- ملاحظة حاسمة: SMT الفضة هو (تأكيد إضافي) فقط؛ إذا كان متوافقاً مع الاتجاه اذكر أنه يدعم/يعزز الصفقة، وإذا لم يظهر أو كان مختلفاً فلا ترفض الصفقة بسببه.\n"
     "أعد JSON فقط بهذه المفاتيح:\n"
     "{\n"
     '  "has_signal": true أو false,\n'
@@ -794,6 +795,7 @@ ICT_JSON_INSTRUCTIONS = (
     '  "flip_level": 0.0,\n'
     '  "flip_plan": "متى يبطل السيناريو وتُفعل خطة الانعكاس",\n'
     '  "macro_alignment": "متوافق ✅ أو محايد ⚪ أو تحذير أخبار ⚠️",\n'
+    '  "smt_bonus_note": "تأكيد إضافي متوافق ✅ أو تأكيد إضافي غير متوفر حالياً (لا يعيق الصفقة)",\n'
     '  "top_down_summary": "ملخص Daily -> H1 -> M15 -> M5 في سطرين",\n'
     '  "reason": "سبب الدخول الفني والمؤسساتي في سطرين",\n'
     '  "warning": "تحذير ADR أو أخبار أو لا يوجد"\n'
@@ -869,11 +871,13 @@ def format_ict_message(
     tp3 = float(res.get("tp3") or 0.0)
     lot = calc_xau_lot(entry, sl, RISK_USD) if (entry and sl and entry != sl) else "-"
     top = (confluence_banner + "\n") if confluence_banner else ""
+    smt_note = res.get("smt_bonus_note") or "تأكيد إضافي اختياري — لا يعيق الصفقة"
     base = (
         f"{top}{header}\n"
         f"━━━━━━━━━━━━━━\n"
         f"🏛 <b>Step 0:</b> {esc(res.get('macro_alignment'))} | <b>ADR:</b> {esc(daily_adr.get('adr_status', '-'))}\n"
         f"📰 <b>الأخبار:</b> {esc(news_info['status'])}\n"
+        f"✨ <b>تأكيد SMT إضافي:</b> {esc(smt_note)}\n"
         f"🪙 <b>SMT الفضة (M15):</b> {esc(raw_smt_m15)}\n"
         f"🪙 <b>SMT الفضة (M5):</b> {esc(raw_smt_m5)}\n"
         f"💵 <b>السعر:</b> <code>{current_price:.2f}</code> | 🪟 {esc(session_name)}\n"
@@ -975,8 +979,8 @@ def main():
             "step0_daily_and_adr": daily_adr,
             "ny_key_levels": ny_levels,
             "H1": {"last_8_candles": xau_h1_utc.tail(8).round(2).reset_index().astype(str).to_dict("records"), "ict": detect_ict_features(xau_h1_utc, 24)},
-            "M15": {"last_10_candles": xau_m15_utc.tail(10).round(2).reset_index().astype(str).to_dict("records"), "ict": detect_ict_features(xau_m15_utc, 30), "silver_smt": raw_smt_m15},
-            "M5": {"last_12_candles": xau_m5_utc.tail(12).round(2).reset_index().astype(str).to_dict("records"), "ict": detect_ict_features(xau_m5_utc, 36), "silver_smt": raw_smt_m5},
+            "M15": {"last_10_candles": xau_m15_utc.tail(10).round(2).reset_index().astype(str).to_dict("records"), "ict": detect_ict_features(xau_m15_utc, 30), "silver_smt_optional_bonus": raw_smt_m15},
+            "M5": {"last_12_candles": xau_m5_utc.tail(12).round(2).reset_index().astype(str).to_dict("records"), "ict": detect_ict_features(xau_m5_utc, 36), "silver_smt_optional_bonus": raw_smt_m5},
         }
         ict_res, ict_err = call_gemini_json(
             ICT_MASTER_2026_PLAYBOOK + load_ict_extra() + ICT_JSON_INSTRUCTIONS,
@@ -1021,7 +1025,7 @@ def main():
         intro = (
             f"📡 <b>تقرير الوكيل المزدوج (معزول) — XAUUSD</b>\n"
             f"السوق: {status_note} | التراكمية: <code>{esc(chaos_source)}</code>\n"
-            f"الفضة: <code>{esc(silver_src)}</code> | العقل: <code>{esc(ACTIVE_MODEL or '-')}</code>"
+            f"الفضة (تأكيد إضافي): <code>{esc(silver_src)}</code> | العقل: <code>{esc(ACTIVE_MODEL or '-')}</code>"
         )
         send_telegram(intro)
         if chaos_res:
