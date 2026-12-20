@@ -277,7 +277,7 @@ def call_gemini_json(system_prompt: str, user_prompt: str):
     payload = {
         "systemInstruction": {"parts": [{"text": system_prompt}]},
         "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-        "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+        "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
     }
     last_err = "Unknown error"
 
