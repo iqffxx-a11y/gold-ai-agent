@@ -253,12 +253,18 @@ def send_telegram(message: str) -> bool:
 
 
 def find_available_model():
+    blocked = ("tts", "audio", "native-audio", "image", "live", "embedding")
     try:
         r = requests.get(GEMINI_BASE, params={"key": GEMINI_API_KEY}, timeout=15)
         if r.status_code == 200:
             for m in r.json().get("models", []):
                 name = m.get("name", "").replace("models/", "")
-                if "generateContent" in m.get("supportedGenerationMethods", []) and "flash" in name.lower():
+                low = name.lower()
+                if (
+                    "generateContent" in m.get("supportedGenerationMethods", [])
+                    and "flash" in low
+                    and not any(b in low for b in blocked)
+                ):
                     return name
     except Exception as e:
         print(f"[WARN] Auto model discovery failed: {e}")
