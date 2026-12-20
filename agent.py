@@ -21,18 +21,19 @@ NEWS_URL = "https://" + "nfs.faireconomy.media/ff_calendar_thisweek.json"
 TELEGRAM_BASE = "https://" + "api.telegram.org"
 GEMINI_BASE = "https://" + "generativelanguage.googleapis.com/v1beta/models"
 TWELVE_URL = "https://" + "api.twelvedata.com/time_series"
+YAHOO_CHART_BASE = "https://" + "query1.finance.yahoo.com/v8/finance/chart"
 
 GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash"]
 ACTIVE_MODEL = None
 
-RISK_USD = 100.0           # قيمة المخاطرة الافتراضية لحساب اللوت (ICT)
-MIN_AI_SCORE_CHAOS = 78    # أقل درجة ثقة/تقييم لاعتماد إشارة الفوضى التراكمية
-MIN_AI_SCORE_ICT = 78      # أقل تقييم لاعتماد إشارة ICT
-MIN_CHAOS_RR = 3.0         # الحد الأدنى للعائد إلى المخاطرة في التراكمية (1:3)
-BLOCK_FIRST_DAY_HOUR = True  # منع الدخول في الساعة الأولى من افتتاح اليوم (ارتفاع السبريد)
-BLOCK_NY_LUNCH = True      # منع إشارات ICT وقت غداء نيويورك (12:00 - 1:00 PM NY)
-BLOCK_RED_NEWS = True      # حظر إشارات ICT قبل وبعد الخبر الأحمر بـ 15 دقيقة
-ONLY_KILLZONES = False     # اجعلها True لحصر إشارات ICT داخل Killzones فقط
+RISK_USD = 100.0
+MIN_AI_SCORE_CHAOS = 78
+MIN_AI_SCORE_ICT = 78
+MIN_CHAOS_RR = 3.0
+BLOCK_FIRST_DAY_HOUR = True
+BLOCK_NY_LUNCH = True
+BLOCK_RED_NEWS = True
+ONLY_KILLZONES = False
 STATE_FILE = "last_signal.json"
 
 # ================= 2. دستور ICT Master AI 2026 (معزول عن التراكمية) =================
@@ -41,7 +42,7 @@ ICT_MASTER_2026_PLAYBOOK = """
 
 === البوابة المؤسساتية الإلزامية (Step 0) ===
 1. الأخبار الاقتصادية: CPI/PCE/PPI/NFP/ADP/GDP/PMI/FOMC أقوى من المتوقع = دولار قوي = ضغط بيعي على الذهب؛ أضعف = صعود الذهب (البطالة عكسية). ممنوع الدخول قبل الخبر الأحمر بـ 10-15 دقيقة أو أثناء صدوره.
-2. SMT الفضة (XAGUSD):
+2. SMT الفضة (XAGUSD أو SI=F):
    - Bullish SMT: الذهب يكسر قاعه والفضة تتماسك (قاع أعلى).
    - Bearish SMT: الذهب يكسر قمته والفضة تفشل في كسر قمتها.
 3. فلتر ADR%: أقل من 60% توسع ممتاز؛ 60-85% انتقائي؛ فوق 85% استنزاف (ممنوع ملاحقة الاختراقات).
@@ -53,7 +54,6 @@ ICT_MASTER_2026_PLAYBOOK = """
 
 
 def load_chaos_rules() -> tuple[str, str]:
-    """يعطي الأولوية لملف Cumulative_Chaos المرفوع حرفياً ثم chaos_rules.txt."""
     for fname in sorted(os.listdir(".")):
         if fname.startswith("Cumulative_Chaos") and os.path.isfile(fname):
             try:
@@ -89,7 +89,7 @@ def load_ict_extra() -> str:
 # ================= 3. التوقيت والوحدات الزمنية الثابتة =================
 def is_market_open() -> bool:
     now = datetime.now(timezone.utc)
-    wd = now.weekday()  # 0=Mon ... 4=Fri, 5=Sat, 6=Sun
+    wd = now.weekday()
     if wd == 5:
         return False
     if wd == 4 and now.hour >= 22:
@@ -107,13 +107,10 @@ def get_ny_now() -> datetime:
 
 
 def is_first_hour_of_trading_day() -> bool:
-    """افتتاح يوم التداول العالمي عند 17:00 NY (الساعة الأولى = 17:00-18:00 NY)."""
-    ny = get_ny_now()
-    return ny.hour == 17
+    return get_ny_now().hour == 17
 
 
 def to_trading_time(df_utc: pd.DataFrame) -> pd.DataFrame:
-    """يحاذي بداية اليوم التداولي (17:00 NY) مع 00:00 لتقطيع وحدات 3H/6H/Daily/Weekly بدقة."""
     ny_tz = ZoneInfo("America/New_York")
     out = df_utc.copy()
     out.index = out.index.tz_convert(ny_tz).tz_localize(None) + pd.Timedelta(hours=7)
@@ -204,7 +201,7 @@ def fetch_usd_news_today() -> dict:
     return result
 
 
-# ================= 4. تليجرام (مع تقسيم آمن للطول) و Gemini =================
+# ================= 4. تليجرام و Gemini =================
 def esc(text) -> str:
     return html.escape(str(text))
 
@@ -311,7 +308,7 @@ def call_gemini_json(system_prompt: str, user_prompt: str):
     return None, last_err
 
 
-# ================= 5. سحب بيانات Twelve Data =================
+# ================= 5. سحب بيانات الذهب والفضة (مع احتياطي مجاني SI=F) =================
 def fetch_m5_candles(symbol: str, outputsize: int = 2000) -> pd.DataFrame:
     params = {
         "symbol": symbol,
@@ -327,10 +324,64 @@ def fetch_m5_candles(symbol: str, outputsize: int = 2000) -> pd.DataFrame:
         raise RuntimeError(f"TwelveData error ({symbol}): {data}")
 
     df = pd.DataFrame(data["values"])
-    df["datetime"] = pd.to_datetime(df["datetime"], utc=True)
+    df["datetime"] = pd.to_datetime(df["datetime"], utc=True).dt.floor("5min")
     for col in ["open", "high", "low", "close"]:
         df[col] = df[col].astype(float)
-    return df.sort_values("datetime").set_index("datetime")
+    df = df.sort_values("datetime").drop_duplicates(subset=["datetime"], keep="last")
+    return df.set_index("datetime")
+
+
+def fetch_yahoo_silver_m5(symbol: str = "SI=F") -> pd.DataFrame:
+    url = f"{YAHOO_CHART_BASE}/{symbol}"
+    params = {"interval": "5m", "range": "5d"}
+    headers = {"User-Agent": "Mozilla/5.0"}
+    r = requests.get(url, params=params, headers=headers, timeout=20)
+    r.raise_for_status()
+    data = r.json()
+    results = data.get("chart", {}).get("result") or []
+    if not results:
+        raise RuntimeError(f"Yahoo empty result for {symbol}: {data.get('chart', {}).get('error')}")
+    res0 = results[0]
+    timestamps = res0.get("timestamp") or []
+    quotes = (res0.get("indicators", {}).get("quote") or [{}])[0]
+    if not timestamps or not quotes.get("high"):
+        raise RuntimeError(f"Yahoo missing OHLC arrays for {symbol}")
+    df = pd.DataFrame({
+        "datetime": pd.to_datetime(timestamps, unit="s", utc=True).floor("5min"),
+        "open": quotes.get("open"),
+        "high": quotes.get("high"),
+        "low": quotes.get("low"),
+        "close": quotes.get("close"),
+    }).dropna()
+    if df.empty:
+        raise RuntimeError(f"Yahoo returned empty valid candles for {symbol}")
+    for col in ["open", "high", "low", "close"]:
+        df[col] = df[col].astype(float)
+    df = df.sort_values("datetime").drop_duplicates(subset=["datetime"], keep="last")
+    return df.set_index("datetime")
+
+
+def fetch_silver_m5(outputsize: int = 300) -> tuple[pd.DataFrame | None, str, str]:
+    td_err = ""
+    try:
+        time.sleep(1.5)
+        df = fetch_m5_candles("XAG/USD", outputsize)
+        if df is not None and len(df) >= 25:
+            print(f"[OK] Silver loaded from TwelveData XAG/USD ({len(df)} bars)")
+            return df, "TwelveData XAG/USD", ""
+        td_err = f"عدد شموع غير كافٍ ({len(df) if df is not None else 0})"
+    except Exception as e:
+        td_err = str(e)
+        print(f"[WARN] Silver XAG/USD fetch skipped: {td_err}")
+
+    try:
+        df_yf = fetch_yahoo_silver_m5("SI=F")
+        print(f"[OK] Silver fallback loaded from Yahoo SI=F ({len(df_yf)} bars)")
+        return df_yf, "Yahoo SI=F (احتياطي)", ""
+    except Exception as e:
+        yf_err = str(e)
+        print(f"[WARN] Silver Yahoo SI=F fallback failed: {yf_err}")
+        return None, "غير متوفر", f"TD: {td_err[:90]} | YF: {yf_err[:90]}"
 
 
 def resample_tf(df: pd.DataFrame, rule: str) -> pd.DataFrame:
@@ -342,7 +393,7 @@ def resample_tf(df: pd.DataFrame, rule: str) -> pd.DataFrame:
     }).dropna()
 
 
-# ================= 6. حسابات محرك الفوضى التراكمية v1.1 (ظلال High/Low فقط) =================
+# ================= 6. حسابات محرك الفوضى التراكمية v1.1 (معزول — ظلال فقط) =================
 def compute_chaos_levels(u_low: float, u_high: float) -> dict:
     rng = u_high - u_low
     if rng <= 0:
@@ -367,28 +418,22 @@ def nearest_zero_numbers(u_low: float, u_high: float) -> list[float]:
 
 
 def analyze_fixed_time_unit(df_trading: pd.DataFrame, unit_rule: str, unit_label: str, raw_tf_df: pd.DataFrame, min_range: float = 0.05) -> dict:
-    """يبني وحدة ناقل القياس (المنتهية) ووحدة التكوين (المفتوحة) بدقة الظلال High/Low فقط."""
     bars = resample_tf(df_trading, unit_rule)
     bars = bars[(bars["high"] - bars["low"]) >= min_range]
     if len(bars) < 3:
         return {"unit_label": unit_label, "status": "وحدات غير كافية"}
 
-    open_u = bars.iloc[-1]
-    fin_u = bars.iloc[-2]
-    prev_u = bars.iloc[-3]
-
+    open_u, fin_u, prev_u = bars.iloc[-1], bars.iloc[-2], bars.iloc[-3]
     u1_low, u1_high = float(fin_u["low"]), float(fin_u["high"])
     u2_low, u2_high = float(prev_u["low"]), float(prev_u["high"])
     op_low, op_high = float(open_u["low"]), float(open_u["high"])
-    rng1 = u1_high - u1_low
-    rng2 = u2_high - u2_low
+    rng1, rng2 = u1_high - u1_low, u2_high - u2_low
     tol = rng1 * 0.02
 
     levels = compute_chaos_levels(u1_low, u1_high)
     u2_ext_up_123 = u2_low + rng2 * 1.236
     u2_ext_dn_123 = u2_high - rng2 * 1.236
 
-    # فحص علاقة الوحدة المنتهية بالوحدة التي قبلها (تشخيص الاهتزاز القياسي / التمحور / القطع الناقص)
     prev_relation = []
     if rng2 > 0:
         pct_of_prev = round((rng1 / rng2) * 100.0, 1)
@@ -415,7 +460,6 @@ def analyze_fixed_time_unit(df_trading: pd.DataFrame, unit_rule: str, unit_label
     else:
         pct_of_prev = 100.0
 
-    # فحص وحدة التكوين المفتوحة مقابل نسب وحدة ناقل القياس (ظلال فقط + هامش الخدش <= 2%)
     u1_ext_up_123 = levels["upper_ext"]["123.6"]
     u1_ext_dn_123 = levels["lower_ext"]["123.6"]
     touches_and_scratches = []
@@ -427,48 +471,42 @@ def analyze_fixed_time_unit(df_trading: pd.DataFrame, unit_rule: str, unit_label
 
     open_events = []
     if op_high > u1_high:
-        if op_high < u1_ext_up_123:
-            open_events.append(f"اخترق 100 ({u1_high}) دون لمس 123.6 العلوي ({u1_ext_up_123})")
-        else:
-            open_events.append(f"وصل/تجاوز 123.6 العلوي ({u1_ext_up_123})")
+        open_events.append(
+            f"اخترق 100 ({u1_high}) دون لمس 123.6 العلوي ({u1_ext_up_123})"
+            if op_high < u1_ext_up_123 else f"وصل/تجاوز 123.6 العلوي ({u1_ext_up_123})"
+        )
     if op_low < u1_low:
-        if op_low > u1_ext_dn_123:
-            open_events.append(f"كسر 0 ({u1_low}) دون لمس 123.6 السفلي ({u1_ext_dn_123})")
-        else:
-            open_events.append(f"وصل/كسر 123.6 السفلي ({u1_ext_dn_123})")
+        open_events.append(
+            f"كسر 0 ({u1_low}) دون لمس 123.6 السفلي ({u1_ext_dn_123})"
+            if op_low > u1_ext_dn_123 else f"وصل/كسر 123.6 السفلي ({u1_ext_dn_123})"
+        )
 
-    # آخر 10 شموع على الفريم المقابل — ظلال High/Low فقط مع تجاهل لون جسم الشمعة
-    recent_hl = []
-    for ts, row in raw_tf_df.tail(10).iterrows():
-        ny_ts = (ts - pd.Timedelta(hours=7)).strftime("%Y-%m-%d %H:%M NY")
-        recent_hl.append({"time": ny_ts, "H": round(float(row["high"]), 2), "L": round(float(row["low"]), 2)})
-
-    # ملخص آخر 4 وحدات منتهية (لرصد تسلسل التداخل/الانحراف المزدوج/الحاضنة والعد الفردي)
+    recent_hl = [
+        {"time": (ts - pd.Timedelta(hours=7)).strftime("%Y-%m-%d %H:%M NY"), "H": round(float(row["high"]), 2), "L": round(float(row["low"]), 2)}
+        for ts, row in raw_tf_df.tail(10).iterrows()
+    ]
     history_units = []
     for idx in range(-5, -1):
         if abs(idx) <= len(bars):
             b = bars.iloc[idx]
-            ny_ts = (bars.index[idx] - pd.Timedelta(hours=7)).strftime("%m-%d %H:%M NY")
             history_units.append({
-                "start": ny_ts,
+                "start": (bars.index[idx] - pd.Timedelta(hours=7)).strftime("%m-%d %H:%M NY"),
                 "H_100": round(float(b["high"]), 2),
                 "L_0": round(float(b["low"]), 2),
                 "range": round(float(b["high"] - b["low"]), 2),
             })
 
-    fin_start_ny = (bars.index[-2] - pd.Timedelta(hours=7)).strftime("%Y-%m-%d %H:%M NY")
-    open_start_ny = (bars.index[-1] - pd.Timedelta(hours=7)).strftime("%Y-%m-%d %H:%M NY")
     return {
         "unit_label": unit_label,
         "finished_unit_measurement": {
-            "start": fin_start_ny,
+            "start": (bars.index[-2] - pd.Timedelta(hours=7)).strftime("%Y-%m-%d %H:%M NY"),
             "H_100": round(u1_high, 2),
             "L_0": round(u1_low, 2),
             "range_pct_of_prev": pct_of_prev,
             "relation_to_prev_unit": prev_relation or ["حركة طبيعية"],
         },
         "open_unit_formation": {
-            "start": open_start_ny,
+            "start": (bars.index[-1] - pd.Timedelta(hours=7)).strftime("%Y-%m-%d %H:%M NY"),
             "current_H": round(op_high, 2),
             "current_L": round(op_low, 2),
             "events_vs_100_0_123": open_events or ["داخل نطاق 0 - 100"],
@@ -481,7 +519,65 @@ def analyze_fixed_time_unit(df_trading: pd.DataFrame, unit_rule: str, unit_label
     }
 
 
-# ================= 7. حسابات محرك ICT Master AI 2026 (منفصل تماماً) =================
+def compute_deterministic_chaos_targets(res: dict, chaos_snapshot: dict) -> dict:
+    """يضمن تطابق نسب الأهداف (50 / 123.6 / 176.4) مع أسعارها الفعلية في نفس اتجاه الصفقة."""
+    out = dict(res)
+    tf_key = {"H1": "H1_chart__Daily_unit", "M15": "M15_chart__6H_unit", "M5": "M5_chart__3H_unit"}.get(
+        str(out.get("timeframe", "")).upper(), "M15_chart__6H_unit"
+    )
+    unit_info = chaos_snapshot.get("units_fixed_time", {}).get(tf_key, {})
+    lv = unit_info.get("levels_from_finished_unit", {})
+    unit_rng = float(lv.get("range") or 0.0)
+
+    entry = float(out.get("entry") or 0.0)
+    sl = float(out.get("sl") or 0.0)
+    direction = str(out.get("direction") or "")
+
+    # إذا لم توجد صفقة صالحة، نضبط القيم على 0 لتجنب أرقام متقاربة مضللة
+    if not bool(out.get("has_signal")) or str(out.get("decision", "")).upper() != "APPROVE":
+        out["entry"] = 0.0
+        out["sl"] = 0.0
+        out["tp1_50"] = 0.0
+        out["tp2_123_6"] = 0.0
+        out["tp3_176_4"] = 0.0
+        return out
+
+    if entry <= 0 or sl <= 0 or abs(entry - sl) < 0.05:
+        out["has_signal"] = False
+        out["decision"] = "REJECT"
+        return out
+
+    risk_dist = abs(entry - sl)
+    span = max(unit_rng, risk_dist * 3.2)
+
+    if "شراء" in direction:
+        if not (sl < entry):
+            out["has_signal"] = False
+            out["decision"] = "REJECT"
+            return
+        tp1 = round(entry + span * 0.50, 2)
+        tp2 = round(entry + span * 1.236, 2)
+        tp3 = round(entry + span * 1.764, 2)
+    elif "بيع" in direction:
+        if not (sl > entry):
+            out["has_signal"] = False
+            out["decision"] = "REJECT"
+            return
+        tp1 = round(entry - span * 0.50, 2)
+        tp2 = round(entry - span * 1.236, 2)
+        tp3 = round(entry - span * 1.764, 2)
+    else:
+        out["has_signal"] = False
+        out["decision"] = "REJECT"
+        return
+
+    out["tp1_50"] = tp1
+    out["tp2_123_6"] = tp2
+    out["tp3_176_4"] = tp3
+    return out
+
+
+# ================= 7. حسابات محرك ICT Master AI 2026 (مع SMT مطابَق زمنياً) =================
 def build_daily_and_adr(df_trading: pd.DataFrame) -> dict:
     daily = resample_tf(df_trading, "1D")
     daily = daily[(daily["high"] - daily["low"]) > 0.5]
@@ -583,10 +679,14 @@ def detect_ict_features(df: pd.DataFrame, lookback: int = 25) -> dict:
     }
 
 
-def detect_silver_smt(xau_df: pd.DataFrame, xag_df: pd.DataFrame, window: int = 20, silver_err: str = "") -> str:
-    if xag_df is None or len(xag_df) < window or len(xau_df) < window:
-        return f"غير متوفرة ({silver_err[:90]})" if silver_err else "بيانات الفضة غير متوفرة حالياً"
-    g, s = xau_df.tail(window), xag_df.tail(window)
+def detect_silver_smt(xau_df: pd.DataFrame, xag_df: pd.DataFrame | None, window: int = 20, silver_src: str = "", silver_err: str = "") -> str:
+    if xag_df is None or xag_df.empty:
+        return f"غير متوفرة ({silver_err})" if silver_err else "بيانات الفضة غير متوفرة حالياً"
+    common = xau_df.index.intersection(xag_df.index)
+    if len(common) < window:
+        return f"تداخل زمني غير كافٍ ({len(common)} شمعة مشتركة) [{silver_src}]"
+    g = xau_df.loc[common].tail(window)
+    s = xag_df.loc[common].tail(window)
     half = window // 2
     g_nh = g.iloc[half:]["high"].max() > g.iloc[:half]["high"].max()
     s_nh = s.iloc[half:]["high"].max() > s.iloc[:half]["high"].max()
@@ -601,7 +701,8 @@ def detect_silver_smt(xau_df: pd.DataFrame, xag_df: pd.DataFrame, window: int = 
         notes.append("Bullish SMT: الذهب كسر قاعه والفضة تماسكت")
     elif not g_nl and s_nl:
         notes.append("Bullish SMT: الفضة كسرت قاعها والذهب تماسك")
-    return " | ".join(notes) if notes else "لا يوجد SMT واضح حالياً"
+    status = " | ".join(notes) if notes else "لا يوجد SMT واضح حالياً"
+    return f"{status} [{silver_src}]"
 
 
 def calc_xau_lot(entry: float, sl: float, risk_usd: float = RISK_USD) -> str:
@@ -643,12 +744,11 @@ def is_duplicate(engine_tag: str, res: dict) -> bool:
     return False
 
 
-# ================= 8. استدعاء المحركين المعزولين + تنسيق الرسائل =================
+# ================= 8. تعليمات JSON وتنسيق الرسائل =================
 CHAOS_JSON_INSTRUCTIONS = (
-    "\n\nأنت الآن تعمل داخل بيئة العزل الصارمة (STRICT ISOLATION PROTOCOL) لملف Cumulative_Chaos_AI_Chart_Analyzer_Tool_v1.1.\n"
+    "\n\nأنت الآن تعمل داخل بيئة العزل الصارمة (STRICT ISOLATION PROTOCOL) لملف الفوضى التراكمية v1.1.\n"
     "- ممنوع تماماً ذكر أو استخدام أي مصطلح خارج الملف (ممنوع ICT أو SMC أو FVG أو OB أو سيولة أو أخبار أو SMT أو ADR أو مؤشرات).\n"
     "- اعتمد على الظلال (High/Low) فقط وتجاهل لون جسم الشمعة، واستخدم الأرقام الظاهرة في البيانات حصراً.\n"
-    "- لا تخترع سبباً إلزامياً للكسر الكاذب إن لم تجده في الأرقام الصفرية أو نسب الوحدة السابقة أو التباطؤ الزمني.\n"
     "- اجعل has_signal=true و decision=APPROVE فقط عند تحقق معطى صالح غير مستبعد بنقاط ضعف، بعائد لا يقل عن 1:3.\n"
     "أعد JSON فقط بهذه المفاتيح:\n"
     "{\n"
@@ -658,19 +758,16 @@ CHAOS_JSON_INSTRUCTIONS = (
     '  "timeframe": "H1" أو "M15" أو "M5",\n'
     '  "direction": "شراء" أو "بيع" أو "حياد-انتظار",\n'
     '  "confidence": "عالية" أو "متوسطة" أو "ضعيفة",\n'
-    '  "visual_card": "بطاقة الفحص البصري وتلاقي الأطر (المتاح فقط دون تخمين)",\n'
-    '  "environment": "حركة طبيعية / اهتزاز قياسي (تمحور - قطع ناقص - تداخل - انحراف مزدوج - تجاذب) / موجة شرسة",\n'
-    '  "signal_basis": "المعطى المعتمد (ناقل حاصل زكزاك/فلات / ناقل أثناء التكوين / اندفاع أو انزلاق فاشل + سببه)",\n'
+    '  "visual_card": "بطاقة الفحص البصري وتلاقي الأطر",\n'
+    '  "environment": "حركة طبيعية / اهتزاز قياسي / موجة شرسة",\n'
+    '  "signal_basis": "المعطى المعتمد وسببه",\n'
     '  "move_2_rule": "تطبيق قانون الحركة رقم 2 أو لا يوجد تعدد",\n'
     '  "strengths": "نقاط القوة والتوافق",\n'
     '  "weaknesses": "نقاط الضعف أو الموانع أو لا يوجد",\n'
     '  "action_text": "دخول شراء / دخول بيع / انتظار مع شرط التفعيل",\n'
     '  "entry": 0.0,\n'
     '  "sl": 0.0,\n'
-    '  "tp1_50": 0.0,\n'
-    '  "tp2_123_6": 0.0,\n'
-    '  "tp3_176_4": 0.0,\n'
-    '  "reversal_trigger": "متى يُفعل العكس (وقف البيع شراء / وقف الشراء بيع) والوقف الجديد",\n'
+    '  "reversal_trigger": "متى يُفعل العكس والوقف الجديد",\n'
     '  "reversal_targets": "150 ثم 223.6 مع الرقم أو قاعدة قمته ترند وقاعه ترند"\n'
     "}"
 )
@@ -697,7 +794,6 @@ ICT_JSON_INSTRUCTIONS = (
     '  "flip_level": 0.0,\n'
     '  "flip_plan": "متى يبطل السيناريو وتُفعل خطة الانعكاس",\n'
     '  "macro_alignment": "متوافق ✅ أو محايد ⚪ أو تحذير أخبار ⚠️",\n'
-    '  "silver_smt": "ملخص حالة SMT الفضة",\n'
     '  "top_down_summary": "ملخص Daily -> H1 -> M15 -> M5 في سطرين",\n'
     '  "reason": "سبب الدخول الفني والمؤسساتي في سطرين",\n'
     '  "warning": "تحذير ADR أو أخبار أو لا يوجد"\n'
@@ -712,8 +808,25 @@ def format_chaos_message(res: dict, current_price: float, iraq_time: str, is_sig
     tp1 = float(res.get("tp1_50") or 0.0)
     tp2 = float(res.get("tp2_123_6") or 0.0)
     tp3 = float(res.get("tp3_176_4") or 0.0)
-    rr_str = f"1:{calc_rr(entry, sl, tp2):.1f} / 1:{calc_rr(entry, sl, tp3):.1f}" if (entry and sl and tp3) else "-"
+    has_prices = (is_signal and entry > 0 and sl > 0 and tp2 > 0 and tp3 > 0)
+    rr_str = f"1:{calc_rr(entry, sl, tp2):.1f} / 1:{calc_rr(entry, sl, tp3):.1f}" if has_prices else "-"
     top = (confluence_banner + "\n") if confluence_banner else ""
+
+    if not has_prices:
+        targets_block = (
+            f"• القرار: <b>{esc(res.get('action_text'))}</b> (لا يوجد دخول مُعتمد حالياً)\n"
+            f"• خطة العكس: {esc(res.get('reversal_trigger'))} | أهداف العكس: {esc(res.get('reversal_targets'))}\n"
+        )
+    else:
+        targets_block = (
+            f"• القرار: <b>{esc(res.get('action_text'))}</b>\n"
+            f"• الدخول: <code>{entry:.2f}</code> | الوقف (+السبريد/الخدش): <code>{sl:.2f}</code> | العائد: <code>{rr_str}</code>\n"
+            f"• خطة العكس: {esc(res.get('reversal_trigger'))} | أهداف العكس: {esc(res.get('reversal_targets'))}\n"
+            f"• الهدف 1 (التأمين — 50): <code>{tp1:.2f}</code>\n"
+            f"• الهدف 2 (التقليدي — 123.6): <code>{tp2:.2f}</code>\n"
+            f"• الهدف 3 (الممتد — 176.4): <code>{tp3:.2f}</code>\n"
+        )
+
     return (
         f"{top}{header}\n"
         f"━━━━━━━━━━━━━━\n"
@@ -729,19 +842,25 @@ def format_chaos_message(res: dict, current_price: float, iraq_time: str, is_sig
         f"• نقاط الضعف/الموانع: {esc(res.get('weaknesses'))}\n"
         f"• شهية المخاطرة: <b>{esc(res.get('direction'))}</b> — ثقة: <b>{esc(res.get('confidence'))}</b> ({int(res.get('score', 0))}/100)\n"
         f"<b>4. قرار التداول وخطة التنفيذ (الحوكمة):</b>\n"
-        f"• القرار: <b>{esc(res.get('action_text'))}</b>\n"
-        f"• الدخول: <code>{entry:.2f}</code> | الوقف (+السبريد/الخدش): <code>{sl:.2f}</code> | العائد: <code>{rr_str}</code>\n"
-        f"• خطة العكس (وقف البيع شراء / وقف الشراء بيع): {esc(res.get('reversal_trigger'))} | أهداف العكس: {esc(res.get('reversal_targets'))}\n"
-        f"• الهدف 1 (التأمين — 50): <code>{tp1:.2f}</code>\n"
-        f"• الهدف 2 (التقليدي — 123.6): <code>{tp2:.2f}</code>\n"
-        f"• الهدف 3 (الممتد — 176.4): <code>{tp3:.2f}</code>\n"
+        f"{targets_block}"
         f"<b>5. إدارة المخاطر:</b>\n"
         f"• مخاطرة قصوى 2%–3% (لتحمل 30 صفقة متتالية)، والتوقف عن الوحدة عند ضرب الوقفين.\n"
         f"🕒 <i>توقيت العراق: {iraq_time}</i>"
     )
 
 
-def format_ict_message(res: dict, current_price: float, session_name: str, news_info: dict, daily_adr: dict, iraq_time: str, is_signal: bool, confluence_banner: str = "") -> str:
+def format_ict_message(
+    res: dict,
+    current_price: float,
+    session_name: str,
+    news_info: dict,
+    daily_adr: dict,
+    raw_smt_m15: str,
+    raw_smt_m5: str,
+    iraq_time: str,
+    is_signal: bool,
+    confluence_banner: str = "",
+) -> str:
     header = "🎯 <b>تعال حصلنا صيدة — ICT Master 2026 (XAUUSD)</b>" if is_signal else "🏛 <b>تحديث ICT Master 2026 — XAUUSD</b>"
     entry = float(res.get("entry") or 0.0)
     sl = float(res.get("sl") or 0.0)
@@ -755,7 +874,8 @@ def format_ict_message(res: dict, current_price: float, session_name: str, news_
         f"━━━━━━━━━━━━━━\n"
         f"🏛 <b>Step 0:</b> {esc(res.get('macro_alignment'))} | <b>ADR:</b> {esc(daily_adr.get('adr_status', '-'))}\n"
         f"📰 <b>الأخبار:</b> {esc(news_info['status'])}\n"
-        f"🪙 <b>SMT الفضة:</b> {esc(res.get('silver_smt'))}\n"
+        f"🪙 <b>SMT الفضة (M15):</b> {esc(raw_smt_m15)}\n"
+        f"🪙 <b>SMT الفضة (M5):</b> {esc(raw_smt_m5)}\n"
         f"💵 <b>السعر:</b> <code>{current_price:.2f}</code> | 🪟 {esc(session_name)}\n"
         f"🧭 <b>محاذاة الفريمات:</b> {esc(res.get('top_down_summary'))}\n"
     )
@@ -792,17 +912,9 @@ def main():
     ny_str, session_name, in_killzone, is_lunch = get_ny_session_info()
     iraq_time = (datetime.now(timezone.utc) + timedelta(hours=3)).strftime("%Y-%m-%d %H:%M")
 
-    # سحب بيانات الذهب والفضة (مع توثيق سبب أي تعثر للفضة)
     xau_m5_utc = fetch_m5_candles("XAU/USD", 2000)
-    silver_err = ""
-    xag_m5_utc, xag_m15_utc = None, None
-    try:
-        time.sleep(1.5)
-        xag_m5_utc = fetch_m5_candles("XAG/USD", 300)
-        xag_m15_utc = resample_tf(xag_m5_utc, "15min")
-    except Exception as e:
-        silver_err = str(e)
-        print(f"[WARN] Silver XAG/USD fetch skipped: {silver_err}")
+    xag_m5_utc, silver_src, silver_err = fetch_silver_m5(300)
+    xag_m15_utc = resample_tf(xag_m5_utc, "15min") if xag_m5_utc is not None else None
 
     xau_m15_utc = resample_tf(xau_m5_utc, "15min")
     xau_h1_utc = resample_tf(xau_m5_utc, "1h")
@@ -810,6 +922,9 @@ def main():
     m15_trading = resample_tf(df_trading, "15min")
     h1_trading = resample_tf(df_trading, "1h")
     current_price = round(float(xau_m5_utc.iloc[-1]["close"]), 2)
+
+    raw_smt_m15 = detect_silver_smt(xau_m15_utc, xag_m15_utc, 20, silver_src, silver_err)
+    raw_smt_m5 = detect_silver_smt(xau_m5_utc, xag_m5_utc, 24, silver_src, silver_err)
 
     # ---------- المحرك 1: الفوضى التراكمية v1.1 (معزول 100%) ----------
     chaos_rules_txt, chaos_source = load_chaos_rules()
@@ -834,8 +949,7 @@ def main():
         print(f"[CHAOS SOURCE] {chaos_source} | [MODEL] {ACTIVE_MODEL}")
         print("[CHAOS RESULT]", json.dumps(chaos_res, ensure_ascii=False) if chaos_res else f"ERROR: {chaos_err}")
     else:
-        chaos_err = "لم يتم العثور على ملف Cumulative_Chaos_AI_Chart_Analyzer_Tool_v1.1 أو chaos_rules.txt في المستودع"
-        print("[WARN]", chaos_err)
+        chaos_err = "لم يتم العثور على ملف التراكمية في المستودع"
 
     # ---------- المحرك 2: ICT Master AI 2026 (منفصل تماماً) ----------
     news_info = fetch_usd_news_today()
@@ -849,7 +963,7 @@ def main():
     ny_levels = extract_ny_key_levels(xau_m15_utc, xau_h1_utc)
     ict_res, ict_err = None, None
     if run_ict:
-        time.sleep(2.0)  # حماية من حدود RPM المجانية
+        time.sleep(2.0)
         ict_snapshot = {
             "symbol": "XAUUSD",
             "current_price": current_price,
@@ -861,8 +975,8 @@ def main():
             "step0_daily_and_adr": daily_adr,
             "ny_key_levels": ny_levels,
             "H1": {"last_8_candles": xau_h1_utc.tail(8).round(2).reset_index().astype(str).to_dict("records"), "ict": detect_ict_features(xau_h1_utc, 24)},
-            "M15": {"last_10_candles": xau_m15_utc.tail(10).round(2).reset_index().astype(str).to_dict("records"), "ict": detect_ict_features(xau_m15_utc, 30), "silver_smt": detect_silver_smt(xau_m15_utc, xag_m15_utc, 20, silver_err)},
-            "M5": {"last_12_candles": xau_m5_utc.tail(12).round(2).reset_index().astype(str).to_dict("records"), "ict": detect_ict_features(xau_m5_utc, 36), "silver_smt": detect_silver_smt(xau_m5_utc, xag_m5_utc, 24, silver_err)},
+            "M15": {"last_10_candles": xau_m15_utc.tail(10).round(2).reset_index().astype(str).to_dict("records"), "ict": detect_ict_features(xau_m15_utc, 30), "silver_smt": raw_smt_m15},
+            "M5": {"last_12_candles": xau_m5_utc.tail(12).round(2).reset_index().astype(str).to_dict("records"), "ict": detect_ict_features(xau_m5_utc, 36), "silver_smt": raw_smt_m5},
         }
         ict_res, ict_err = call_gemini_json(
             ICT_MASTER_2026_PLAYBOOK + load_ict_extra() + ICT_JSON_INSTRUCTIONS,
@@ -870,9 +984,10 @@ def main():
         )
         print("[ICT RESULT]", json.dumps(ict_res, ensure_ascii=False) if ict_res else f"ERROR: {ict_err}")
 
-    # ---------- تقييم الصلاحية ومنع التكرار ----------
+    # ---------- حساب الأهداف بدقة وتقييم الصلاحية ----------
     chaos_approved = False
     if chaos_res:
+        chaos_res = compute_deterministic_chaos_targets(chaos_res, chaos_snapshot)
         c_entry = float(chaos_res.get("entry") or 0)
         c_sl = float(chaos_res.get("sl") or 0)
         c_tp3 = float(chaos_res.get("tp3_176_4") or 0)
@@ -893,7 +1008,6 @@ def main():
             and int(ict_res.get("score", 0)) >= MIN_AI_SCORE_ICT
         )
 
-    # فحص توافق الاتجاه (إشعار فقط بدون خلط القواعد)
     confluence_banner = ""
     if chaos_approved and ict_approved:
         c_buy = "شراء" in str(chaos_res.get("direction", ""))
@@ -906,7 +1020,8 @@ def main():
         status_note = "مفتوح ✅" if market_open else "مغلق (عطلة نهاية الأسبوع) ⏸"
         intro = (
             f"📡 <b>تقرير الوكيل المزدوج (معزول) — XAUUSD</b>\n"
-            f"السوق: {status_note} | ملف التراكمية: <code>{esc(chaos_source)}</code> | العقل: <code>{esc(ACTIVE_MODEL or '-')}</code>"
+            f"السوق: {status_note} | التراكمية: <code>{esc(chaos_source)}</code>\n"
+            f"الفضة: <code>{esc(silver_src)}</code> | العقل: <code>{esc(ACTIVE_MODEL or '-')}</code>"
         )
         send_telegram(intro)
         if chaos_res:
@@ -914,7 +1029,7 @@ def main():
         else:
             send_telegram(f"⚠️ <b>تعذر تشغيل محرك التراكمية:</b>\n<code>{esc(chaos_err)}</code>")
         if ict_res:
-            send_telegram(format_ict_message(ict_res, current_price, session_name, news_info, daily_adr, iraq_time, ict_approved, confluence_banner))
+            send_telegram(format_ict_message(ict_res, current_price, session_name, news_info, daily_adr, raw_smt_m15, raw_smt_m5, iraq_time, ict_approved, confluence_banner))
         elif ict_err:
             send_telegram(f"⚠️ <b>تعذر تشغيل محرك ICT:</b>\n<code>{esc(ict_err)}</code>")
         return
@@ -922,7 +1037,7 @@ def main():
     if chaos_approved and not is_duplicate("chaos", chaos_res):
         send_telegram(format_chaos_message(chaos_res, current_price, iraq_time, True, confluence_banner))
     if ict_approved and not is_duplicate("ict", ict_res):
-        send_telegram(format_ict_message(ict_res, current_price, session_name, news_info, daily_adr, iraq_time, True, confluence_banner))
+        send_telegram(format_ict_message(ict_res, current_price, session_name, news_info, daily_adr, raw_smt_m15, raw_smt_m5, iraq_time, True, confluence_banner))
 
 
 if __name__ == "__main__":
